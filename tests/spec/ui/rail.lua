@@ -1240,11 +1240,68 @@ local function test_all_projects()
   end
 end
 
+---Two machines set up alike have the same paths, and the rail lists both
+---hosts' workspaces: a laptop's draft in ~/src/x was drawn under the
+---desktop's ~/src/x workspace, and `d` on it closed the laptop's Paseo tab.
+local function test_same_path_hosts()
+  local rail = require "paseo.ui.rail"
+  local native = require "paseo.ui.native"
+  local hosts = require "paseo.hosts"
+  local saved = { chat = native.chat, cwd = vim.fn.getcwd() }
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local here = hosts.local_id()
+  local remote = { id = "ws-remote", name = "main", directory = dir, hostId = "desk" }
+  local mine = { id = "ws-local", name = "main", directory = dir, hostId = here }
+  local ok, failure = pcall(function()
+    native.chat = function()
+      return { host_id = here, root = dir }
+    end
+    eq(
+      "rail: a local draft is not drawn under another host's workspace on its path",
+      rail.current_index { remote },
+      nil
+    )
+    eq(
+      "rail: it goes under this host's workspace on that path, listed second or not",
+      rail.current_index { remote, mine },
+      2
+    )
+    eq(
+      "rail: and under the other host's only when it is that host's draft",
+      rail.index_of({ remote, mine }, { dir = dir, host_id = "desk" }),
+      1
+    )
+    eq(
+      "rail: a workspace with no host recorded is this host's",
+      rail.current_index { { id = "ws-old", name = "main", directory = dir } },
+      1
+    )
+    -- The cwd is this machine's directory, whatever host the chat is on.
+    vim.cmd.cd(dir)
+    native.chat = function()
+      return { host_id = "desk", root = dir .. "-elsewhere" }
+    end
+    eq(
+      "rail: the cwd fallback never lands on another host's workspace",
+      rail.current_index { remote },
+      nil
+    )
+    eq("rail: but does on this host's", rail.current_index { remote, mine }, 2)
+  end)
+  native.chat = saved.chat
+  vim.cmd.cd(saved.cwd)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return {
   { "ui.rail.buckets", test_buckets },
   { "ui.rail.layout", test_layout },
   { "ui.rail.toggle", test_toggle },
   { "ui.rail.current", test_current },
+  { "ui.rail.same_path_hosts", test_same_path_hosts },
   { "ui.rail.sessions", test_sessions },
   { "ui.rail.tree", test_tree },
   { "ui.rail.all_projects", test_all_projects },

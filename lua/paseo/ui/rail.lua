@@ -707,19 +707,30 @@ end
 ---@param cwd? boolean  Fall back to the cwd, as the workspace on screen does.
 ---@return integer|nil
 function M.index_of(list, place, cwd)
+  -- ON ITS OWN HOST. The list holds every connected host's workspaces, and two
+  -- machines set up alike have the same paths: a draft started on this laptop
+  -- in ~/src/x was drawn under the desktop's ~/src/x workspace, and `d` on it
+  -- discarded the laptop's only chat -- the Paseo tab closed under you. A
+  -- workspace with no host recorded is the local one, as it always was.
+  local function on(ws, host_id)
+    return not host_id or (ws.hostId or hosts.local_id()) == host_id
+  end
   if place.id then
     for i, ws in ipairs(list) do
-      if
-        ws.id == place.id and (not place.host_id or not ws.hostId or ws.hostId == place.host_id)
-      then
+      if ws.id == place.id and on(ws, place.host_id) then
         return i
       end
     end
   end
-  for _, path in ipairs { place.dir, cwd and vim.fn.getcwd() or nil } do
+  -- The cwd is a directory on THIS machine, whatever the chat's host.
+  for _, at in ipairs {
+    { place.dir, place.host_id },
+    { cwd and vim.fn.getcwd() or nil, hosts.local_id() },
+  } do
+    local path, host_id = at[1], at[2]
     if path and path ~= "" then
       for i, ws in ipairs(list) do
-        if contains(ws, path) then
+        if on(ws, host_id) and contains(ws, path) then
           return i
         end
       end
