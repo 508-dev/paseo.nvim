@@ -79,6 +79,7 @@ local expanded = {}
 ---lands after you have moved project is not drawn as this one's; `at` is
 ---when it landed (see `M.load`).
 local cache = { root = nil, list = nil, err = nil, loading = false, at = nil }
+local generation = 0
 
 ---How long a fetched list is shown without asking again; see `M.load`.
 M.FRESH = 30000
@@ -137,6 +138,27 @@ end
 ---restarts, not the source of truth while one is running.
 ---@type boolean|nil
 local shown
+local scope
+
+---The configured scope until the first toggle, then the last choice.
+function M.scope()
+  if not scope then
+    local saved = read_state().rail_scope
+    scope = (saved == "all" or saved == "project") and saved or M.options().scope or "project"
+  end
+  return scope
+end
+
+function M.toggle_scope()
+  scope = M.scope() == "all" and "project" or "all"
+  local state = read_state()
+  state.rail_scope = scope
+  pcall(write_state, state)
+  generation = generation + 1
+  cache.list, cache.at, cache.loading = nil, nil, false
+  M.draw()
+  M.load(nil, { force = true })
+end
 
 ---Is the rail wanted? Your last toggle, or `enabled` if you have never
 ---pressed it.
@@ -203,7 +225,9 @@ end
 
 ---For the tests: forget what was read, so the next `visible` reads again.
 function M.reset()
+  generation = generation + 1
   shown = nil
+  scope = nil
   widths = nil
   roots = {}
   expanded = {}
@@ -262,6 +286,9 @@ function M.patch(pushed, host_id)
         or (pushed.name or "") ~= (ws.name or "")
         or (pushed.pinned == true) ~= (ws.pinned == true)
         or (pushed.background == true) ~= (ws.background == true)
+        or (pushed.projectRoot ~= nil and pushed.projectRoot ~= ws.projectRoot)
+        or (pushed.projectId ~= nil and pushed.projectId ~= ws.projectId)
+        or (pushed.project ~= nil and pushed.project ~= ws.project)
       then
         return false
       end
@@ -344,6 +371,7 @@ function M.load(done, opts)
     return
   end
   local root = project_root()
+  local requested_scope = M.scope()
   if cache.loading and cache.root == root then
     return
   end
@@ -364,6 +392,8 @@ function M.load(done, opts)
     cache.standing = nil
   end
   cache.root, cache.loading = root, true
+  generation = generation + 1
+  local request = generation
   local ws = require "paseo.workspaces"
   -- And the agents, which the rail draws from as much as from the list.
   -- Nothing else on the Paseo tab is sure to have asked, and without it the
@@ -371,15 +401,19 @@ function M.load(done, opts)
   pcall(require("paseo.agents").watch_visible)
   ws.list_visible(function(list, err)
     vim.schedule(function()
-      if cache.root ~= root then
+      if cache.root ~= root or M.scope() ~= requested_scope or request ~= generation then
         return
       end
       cache.loading = false
       cache.err = err
       if list then
-        cache.list = M.arrange(ws.scope(list, root))
+        cache.list = M.arrange(requested_scope == "project" and ws.scope(list, root) or list)
         cache.at = vim.uv.now()
-        M.check_project(root)
+        if requested_scope == "project" then
+          M.check_project(root)
+        else
+          cache.standing = nil
+        end
       end
       M.draw()
       if done then
@@ -407,8 +441,9 @@ function M.check_project(root)
     cache.standing = "refuse"
     return
   end
+  local request = generation
   projects.known(root, nil, function(known)
-    if cache.root ~= root then
+    if cache.root ~= root or M.scope() ~= "project" or request ~= generation then
       return
     end
     local standing = known == false and "new" or nil
@@ -554,6 +589,47 @@ local function canonical(path)
   return (vim.fn.resolve(vim.fn.fnamemodify(path, ":p")):gsub("/+$", ""))
 end
 
+---Project identity follows the same host mapping as the project scope.
+local function project_key(ws)
+  local root = ws.projectRoot
+  if root and root ~= "" then
+    local host = ws.hostId and hosts.get(ws.hostId)
+    if host and not host.local_host then
+      root = hosts.to_local(ws.hostId, root) or root
+    end
+    return canonical(root)
+  end
+  return "host/" .. tostring(ws.hostId or "") .. "/" .. tostring(ws.projectId or ws.directory or "")
+end
+
+local function project_groups(list, root, current)
+  local groups, by_key = {}, {}
+  for i, ws in ipairs(list) do
+    local key = project_key(ws)
+    local group = by_key[key]
+    if not group then
+      group = {
+        key = key,
+        name = ws.project or vim.fs.basename(ws.projectRoot or ws.directory or key),
+        items = {},
+      }
+      by_key[key] = group
+      groups[#groups + 1] = group
+    end
+    group.items[#group.items + 1] = { ws = ws, index = i }
+    group.showing = group.showing or i == current
+  end
+  local current_root = root and canonical(root)
+  table.sort(groups, function(a, b)
+    if (a.key == current_root) ~= (b.key == current_root) then
+      return a.key == current_root
+    end
+    local an, bn = a.name:lower(), b.name:lower()
+    return an == bn and a.key < b.key or an < bn
+  end)
+  return groups
+end
+
 ---@param ws table
 ---@param path string
 ---@return boolean
@@ -607,6 +683,7 @@ function M.showing()
       -- A draft of a new agent knows the session it goes into.
       id = agent and agent.workspaceId or chat.workspace_id or nil,
       dir = (agent and agent.cwd) or chat.local_root or chat.root,
+      host_id = chat.host_id,
     }
   end
   return { dir = vim.fn.getcwd() }
@@ -632,7 +709,9 @@ end
 function M.index_of(list, place, cwd)
   if place.id then
     for i, ws in ipairs(list) do
-      if ws.id == place.id then
+      if
+        ws.id == place.id and (not place.host_id or not ws.hostId or ws.hostId == place.host_id)
+      then
         return i
       end
     end
@@ -763,7 +842,7 @@ end
 
 ---One row of the rail.
 ---@class paseo.RailRow
----@field kind "workspace"|"agent"|"subagent"|"terminal"|"draft"
+---@field kind "project"|"workspace"|"agent"|"subagent"|"terminal"|"draft"
 ---@field ws table                 The workspace it is, or is under.
 ---@field node paseo.TreeNode|nil  The session, on a session row.
 ---@field depth integer
@@ -780,17 +859,23 @@ end
 function M.build(width)
   local b = { lines = {}, rows = {}, right = {}, below = {} }
   local markers = M.options().indent_markers == true
+  local all = M.scope() == "all"
+  local current = cache.list and M.current_index(cache.list)
+  local groups = all and project_groups(cache.list or {}, cache.root, current) or nil
   -- Two cells down the left, so nothing is drawn against the window edge.
   local PAD = "  "
 
   -- THE PROJECT, as the app's sidebar heads one: its initial on a tile of its
   -- own colour, then its name, muted under the titles of its workspaces.
-  local name = cache.root and vim.fs.basename(cache.root) or "workspaces"
+  local name = all and "all projects" or cache.root and vim.fs.basename(cache.root) or "workspaces"
   local initial = (name:match "[%w]" or "?"):upper()
   local tile = "PaseoTreeTile" .. ((M.swatch(name) - 1) % 8 + 1)
   -- On the right: how many, or -- for a project the daemon does not have
   -- yet -- `new`. The name gives way to whichever it is.
-  local right = cache.standing == "new" and "new " or cache.list and (tostring(#cache.list) .. " ") or nil
+  local right = all and cache.list and (tostring(#groups) .. " ")
+    or not all and cache.standing == "new" and "new "
+    or not all and cache.list and (tostring(#cache.list) .. " ")
+    or nil
   b.lines[1] = vim.list_extend(
     { { PAD }, { " " .. initial .. " ", tile }, { "  " } },
     render.truncate({ { name, "PaseoTreeProject" } }, math.max(1, width - 8 - (right and #right or 2)))
@@ -858,6 +943,10 @@ function M.build(width)
       { spec.mark, spec.mark_hl },
       { "  " },
     }
+    if spec.tile then
+      left[#left + 1] = spec.tile
+      left[#left + 1] = { "  " }
+    end
     local col = 0
     for _, cell in ipairs(left) do
       col = col + #cell[1]
@@ -899,13 +988,15 @@ function M.build(width)
     table.insert(b.below[line], vim.list_extend({ { (" "):rep(pad) } }, chunks))
   end
 
-  local current = M.current_index(cache.list)
   -- EVERY DRAFT on the row, under the workspace it was opened on -- not only
   -- the one in the middle: you can have several on the go, and each is a row
   -- to go back to.
   local drafts_at, loose = {}, {}
   for _, c in ipairs(native_drafts) do
-    local at = M.index_of(cache.list, { id = c.workspace_id, dir = c.local_root or c.root })
+    local at = M.index_of(
+      cache.list,
+      { id = c.workspace_id, dir = c.local_root or c.root, host_id = c.host_id }
+    )
     if not at and c == chat then
       at = current
     end
@@ -919,7 +1010,7 @@ function M.build(width)
   end
 
   ---One draft's row: `•`, and the first line written in it.
-  local function draft_row(draft, ws, depth, parent, key, last)
+  local function draft_row(draft, ws, depth, parent, key, last, prefix)
     local dkey = (key and (key .. "/") or "") .. "draft/" .. tostring(draft.draft_id or draft.conversation)
     local mine = draft == chat
     local line = emit(
@@ -930,7 +1021,7 @@ function M.build(width)
         depth = depth,
         parent = parent,
         key = dkey,
-        path = key and { key, dkey } or { dkey },
+        path = prefix and { prefix, key, dkey } or key and { key, dkey } or { dkey },
       },
       last,
       {
@@ -945,125 +1036,213 @@ function M.build(width)
     end
     return line
   end
-  for i, ws in ipairs(cache.list) do
-    local here = i == current
-    local open = M.is_expanded(ws, here)
-    local key = ws_key(ws)
-    local mark, mark_hl = M.badge(M.bucket(ws))
-    -- No pin drawn: pinned workspaces lead the list, as the app's Pinned
-    -- section does, and a word for it takes a narrow rail's room from the
-    -- title.
-    local after = {}
-    -- Which machine, once there is more than one: a remote host's label,
-    -- muted after the title. The local host's work is unmarked.
-    local host = ws.hostId and hosts.get(ws.hostId)
-    if host and not host.local_host and hosts.multiple() then
-      after[#after + 1] = { " " .. (host.label or host.id), "PaseoTreeMeta" }
+  local entries = {}
+  if all then
+    for gi, group in ipairs(groups) do
+      entries[#entries + 1] = { group = group, group_index = gi }
+      for wi, item in ipairs(group.items) do
+        entries[#entries + 1] =
+          { group = group, group_index = gi, workspace_index = wi, item = item }
+      end
     end
-    local ws_line = emit(
-      { kind = "workspace", ws = ws, depth = 0, open = open, key = key, path = { key } },
-      {},
-      {
+  else
+    for i, ws in ipairs(cache.list) do
+      entries[#entries + 1] = { item = { ws = ws, index = i } }
+    end
+  end
+  local project_line, project_open
+  for _, entry in ipairs(entries) do
+    local group = entry.group
+    if all and not entry.item then
+      local key = "project/" .. group.key
+      project_open = expanded[key]
+      if project_open == nil then
+        project_open = group.showing or (cache.root and group.key == canonical(cache.root)) or false
+      end
+      local bucket = "none"
+      local host_id = group.items[1].ws.hostId
+      local same_host = true
+      for _, item in ipairs(group.items) do
+        bucket = require("paseo.agents").urgent(bucket, M.bucket(item.ws))
+        same_host = same_host and item.ws.hostId == host_id
+      end
+      local mark, mark_hl = M.badge(bucket)
+      local host = host_id and hosts.get(host_id)
+      local after = {}
+      if same_host and host and not host.local_host and hosts.multiple() then
+        after[1] = { " " .. (host.label or host.id), "PaseoTreeMeta" }
+      end
+      local initial = (group.name:match "[%w]" or "?"):upper()
+      project_line = emit({
+        kind = "project",
+        project = group,
+        depth = 0,
+        open = project_open,
+        key = key,
+        path = { key },
+      }, {}, {
         mark = mark,
         mark_hl = mark_hl,
-        name = ws.name or "",
-        -- The one you are in, when its session is folded out of sight.
-        name_hl = (here and not open) and "PaseoTreeOpened" or "PaseoTreeSession",
+        tile = { " " .. initial .. " ", "PaseoTreeTile" .. M.swatch(group.name) },
+        name = group.name,
+        name_hl = "PaseoTreeProject",
         after = after,
-        right = M.diff_stat(ws),
-      }
-    )
-    if here then
-      b.current = ws_line
-    end
-    local meta = M.meta(ws)
-    if meta then
-      below(ws_line, meta)
-    end
-    local group_last = ws_line
-
-    -- ITS SESSIONS, UNDER IT, nested by indentation alone: agents, their
-    -- subagents under them, then its terminals.
-    if open then
-      local forest = tree.forest(ws, chat)
-      local drafts = drafts_at[i] or {}
-      local count = #forest + #drafts
-      local index = 0
-      local function walk(node, parent_line, path, last)
-        local has_kids = #node.kids > 0
-        local key_n = node_key(node)
-        local row = {
-          kind = node.kind,
+        right = { { tostring(#group.items), "PaseoTreeMeta" } },
+      })
+    elseif not all or project_open then
+      local i, ws = entry.item.index, entry.item.ws
+      local prefix = all and ("project/" .. group.key) or nil
+      local ws_path = prefix and { prefix, ws_key(ws) } or { ws_key(ws) }
+      local base_last = all
+          and { entry.group_index == #groups, entry.workspace_index == #group.items }
+        or {}
+      local here = i == current
+      local open = M.is_expanded(ws, here)
+      local key = ws_key(ws)
+      local mark, mark_hl = M.badge(M.bucket(ws))
+      -- No pin drawn: pinned workspaces lead the list, as the app's Pinned
+      -- section does, and a word for it takes a narrow rail's room from the
+      -- title.
+      local after = {}
+      -- Which machine, once there is more than one: a remote host's label,
+      -- muted after the title. The local host's work is unmarked.
+      local host = ws.hostId and hosts.get(ws.hostId)
+      if host and not host.local_host and hosts.multiple() then
+        after[#after + 1] = { " " .. (host.label or host.id), "PaseoTreeMeta" }
+      end
+      local ws_line = emit(
+        {
+          kind = "workspace",
           ws = ws,
-          node = node,
-          depth = node.depth + 1,
-          parent = parent_line,
-          key = key_n,
-          path = vim.list_extend(vim.list_slice(path), { key_n }),
-        }
-        -- Not `has_kids and node_open(...) or nil`: a CLOSED node is `false`,
-        -- which that turns into a leaf.
-        if has_kids then
-          row.open = node_open(node, here_session)
-        end
-        local mine = tree.is_on_screen(node, here_session)
-        local m, mhl = tree.mark(node)
-        -- Folded, it says how many it holds -- `+3`, or `1/3` while some run.
-        local after
-        if has_kids and not row.open then
-          local text = node.running > 0 and ("  %d/%d"):format(node.running, #node.kids)
-            or ("  +%d"):format(#node.kids)
-          after = { { text, node.running > 0 and "PaseoTreeRunning" or "PaseoTreeMeta" } }
-        end
-        -- What the agent left running: `&2`, the shell's own word for it, in
-        -- the running colour while any of it runs (a heartbeat waits).
-        if node.kind == "agent" then
-          local bg = M.background_badge(node.item)
-          if bg then
-            after = after or {}
-            vim.list_extend(after, bg)
-          end
-        end
-        local line = emit(row, last, {
-          mark = m,
-          mark_hl = mhl,
-          name = tree.title(node),
-          name_hl = mine and "PaseoTreeOpened"
-            or (
-              (node.kind == "subagent" or node.kind == "terminal") and "PaseoTreeSubagent"
-              or "PaseoTreeSession"
-            ),
+          depth = all and 1 or 0,
+          parent = all and project_line or nil,
+          open = open,
+          key = key,
+          path = ws_path,
+        },
+        base_last,
+        {
+          mark = mark,
+          mark_hl = mark_hl,
+          name = ws.name or "",
+          -- The one you are in, when its session is folded out of sight.
+          name_hl = (here and not open) and "PaseoTreeOpened" or "PaseoTreeSession",
           after = after,
-        })
-        group_last = line
-        if mine and not b.session then
-          b.session = line
-        end
-        if row.open then
-          for k, kid in ipairs(node.kids) do
-            walk(kid, line, row.path, vim.list_extend(vim.list_slice(last), { k == #node.kids }))
+          right = M.diff_stat(ws),
+        }
+      )
+      if here then
+        b.current = ws_line
+      end
+      local meta = M.meta(ws)
+      if meta then
+        below(ws_line, meta)
+      end
+      local group_last = ws_line
+
+      -- ITS SESSIONS, UNDER IT, nested by indentation alone: agents, their
+      -- subagents under them, then its terminals.
+      if open then
+        local forest = tree.forest(ws, chat)
+        local drafts = drafts_at[i] or {}
+        local count = #forest + #drafts
+        local index = 0
+        local function walk(node, parent_line, path, last)
+          local has_kids = #node.kids > 0
+          local key_n = node_key(node)
+          local row = {
+            kind = node.kind,
+            ws = ws,
+            node = node,
+            depth = node.depth + (all and 2 or 1),
+            parent = parent_line,
+            key = key_n,
+            path = vim.list_extend(vim.list_slice(path), { key_n }),
+          }
+          -- Not `has_kids and node_open(...) or nil`: a CLOSED node is `false`,
+          -- which that turns into a leaf.
+          if has_kids then
+            row.open = node_open(node, here_session)
+          end
+          local mine = tree.is_on_screen(node, here_session)
+          local m, mhl = tree.mark(node)
+          -- Folded, it says how many it holds -- `+3`, or `1/3` while some run.
+          local after
+          if has_kids and not row.open then
+            local text = node.running > 0 and ("  %d/%d"):format(node.running, #node.kids)
+              or ("  +%d"):format(#node.kids)
+            after = { { text, node.running > 0 and "PaseoTreeRunning" or "PaseoTreeMeta" } }
+          end
+          -- What the agent left running: `&2`, the shell's own word for it, in
+          -- the running colour while any of it runs (a heartbeat waits).
+          if node.kind == "agent" then
+            local bg = M.background_badge(node.item)
+            if bg then
+              after = after or {}
+              vim.list_extend(after, bg)
+            end
+          end
+          local line = emit(row, last, {
+            mark = m,
+            mark_hl = mhl,
+            name = tree.title(node),
+            name_hl = mine and "PaseoTreeOpened"
+              or (
+                (node.kind == "subagent" or node.kind == "terminal") and "PaseoTreeSubagent"
+                or "PaseoTreeSession"
+              ),
+            after = after,
+          })
+          group_last = line
+          if mine and not b.session then
+            b.session = line
+          end
+          if row.open then
+            for k, kid in ipairs(node.kids) do
+              walk(kid, line, row.path, vim.list_extend(vim.list_slice(last), { k == #node.kids }))
+            end
           end
         end
-      end
-      for _, node in ipairs(forest) do
-        index = index + 1
-        walk(node, ws_line, { key }, { index == count })
-      end
-      -- The drafts on this workspace: nothing is on the daemon yet, so say
-      -- so where the agent will appear -- by the first line you wrote, once
-      -- there is one.
-      for _, draft in ipairs(drafts) do
-        index = index + 1
-        group_last = draft_row(draft, ws, 1, ws_line, key, { index == count })
-      end
-      if count == 0 then
-        below(ws_line, { { "no sessions yet", "PaseoTreeMeta" } })
-      end
-      -- An open workspace's sessions end in a gap, so the next workspace
-      -- does not read as one more of them.
-      if i < #cache.list then
-        b.below[group_last] = b.below[group_last] or {}
-        table.insert(b.below[group_last], { { "" } })
+        for _, node in ipairs(forest) do
+          index = index + 1
+          walk(
+            node,
+            ws_line,
+            ws_path,
+            all and { base_last[1], base_last[2], index == count } or { index == count }
+          )
+        end
+        -- The drafts on this workspace: nothing is on the daemon yet, so say
+        -- so where the agent will appear -- by the first line you wrote, once
+        -- there is one.
+        for _, draft in ipairs(drafts) do
+          index = index + 1
+          group_last = draft_row(
+            draft,
+            ws,
+            all and 2 or 1,
+            ws_line,
+            key,
+            all and { base_last[1], base_last[2], index == count } or { index == count },
+            prefix
+          )
+        end
+        if count == 0 then
+          below(ws_line, { { "no sessions yet", "PaseoTreeMeta" } })
+        end
+        -- An open workspace's sessions end in a gap, so the next workspace
+        -- does not read as one more of them. Asked of what is DRAWN next, not
+        -- of `cache.list`: every project sorts its groups, so the fetched
+        -- order is not the order on screen, and the next project's row is
+        -- always drawn, folded or not.
+        local more = i < #cache.list
+        if all then
+          more = entry.group_index < #groups or entry.workspace_index < #group.items
+        end
+        if more then
+          b.below[group_last] = b.below[group_last] or {}
+          table.insert(b.below[group_last], { { "" } })
+        end
       end
     end
   end
@@ -1362,6 +1541,9 @@ function M.reveal()
     return
   end
   expanded[ws_key(ws)] = true
+  if M.scope() == "all" then
+    expanded["project/" .. project_key(ws)] = true
+  end
   local tree = require "paseo.ui.tree"
   local here = tree.on_screen(M.host_chat())
   for _, node in ipairs(tree.flatten(tree.forest(ws, M.host_chat()))) do
@@ -1453,6 +1635,9 @@ function M.fold_all(want)
   local tree = require "paseo.ui.tree"
   for _, ws in ipairs(cache.list) do
     expanded[ws_key(ws)] = want
+    if M.scope() == "all" then
+      expanded["project/" .. project_key(ws)] = want
+    end
     if want then
       for _, node in ipairs(tree.flatten(tree.forest(ws, M.host_chat()))) do
         if #node.kids > 0 then
@@ -1519,7 +1704,7 @@ function M.open_current()
     -- Back to the draft, as you left it.
     return require("paseo.ui.native").show(row.chat)
   end
-  if row.kind == "workspace" then
+  if row.kind == "workspace" or row.kind == "project" then
     return M.expand()
   end
 end
@@ -1570,6 +1755,23 @@ function M.start(kind)
   if not chat then
     return
   end
+  local row = cursor_row()
+  if row and row.kind == "project" then
+    if kind ~= "session" and kind ~= "worktree" then
+      return
+    end
+    local first = row.project.items[1].ws
+    local ctx = require("paseo.ui.tree").context(first, chat, false)
+    ctx.root = first.projectRoot or first.directory
+    local host = first.hostId and hosts.get(first.hostId)
+    if first.projectRoot and host and not host.local_host then
+      ctx.local_root = hosts.to_local(first.hostId, first.projectRoot)
+    else
+      ctx.local_root = first.projectRoot or first.local_directory
+    end
+    ctx.workspace_id, ctx.title = nil, nil
+    return require("paseo.start").new(ctx, kind)
+  end
   local ws = M.current_workspace()
   local showing = false
   if ws and cache.list then
@@ -1612,6 +1814,9 @@ function M.remove()
   local row = cursor_row()
   if not row then
     return
+  end
+  if row.kind == "project" then
+    return vim.notify("paseo: projects cannot be archived here", vim.log.levels.INFO)
   end
   local pick = require "paseo.ui.pick"
 
@@ -1720,7 +1925,7 @@ local function keymap(keys)
       M.open_workspace,
       "open the workspace as a place",
       menu = function(row)
-        return not row.node and "Open the workspace"
+        return row.kind ~= "project" and not row.node and "Open the workspace"
       end,
     },
     { "P", M.parent, "up to the parent" },
@@ -1782,8 +1987,8 @@ local function keymap(keys)
         M.start "agent"
       end,
       "new agent in this session",
-      menu = function()
-        return "New agent in this session"
+      menu = function(row)
+        return row.kind ~= "project" and "New agent in this session"
       end,
     },
     {
@@ -1802,8 +2007,8 @@ local function keymap(keys)
         M.start "terminal"
       end,
       "new terminal in this session",
-      menu = function()
-        return "New terminal in this session"
+      menu = function(row)
+        return row.kind ~= "project" and "New terminal in this session"
       end,
     },
     {
@@ -1918,6 +2123,14 @@ local function keymap(keys)
         end
       end,
     },
+    {
+      "S",
+      M.toggle_scope,
+      "switch between this project and every project",
+      menu = function()
+        return M.scope() == "all" and "Show this project" or "Show every project"
+      end,
+    },
     { ".", M.menu, "what you can do to this row, as a menu" },
     { "<RightMouse>", M.menu_at_mouse, "what you can do to this row, as a menu" },
     { "g?", M.help, "these keys" },
@@ -1983,9 +2196,10 @@ function M.menu()
     return
   end
   local key = row.key
-  local title = row.node and (row.node.item.title or row.node.item.name or row.node.item.id)
-    or row.ws.name
-    or vim.fs.basename(row.ws.directory or "")
+  local title = row.project and row.project.name
+    or row.node and (row.node.item.title or row.node.item.name or row.node.item.id)
+    or row.ws and (row.ws.name or vim.fs.basename(row.ws.directory or ""))
+    or "draft"
   local entries = {}
   for i, item in ipairs(items) do
     entries[i] = { id = item.lhs, text = item.label, right = { { item.lhs, "PaseoDim" } }, value = item }

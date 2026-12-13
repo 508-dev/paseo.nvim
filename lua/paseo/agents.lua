@@ -377,6 +377,11 @@ end
 ---waiting on a permission among three running says the permission.
 local BUCKET_RANK = { needs_input = 1, failed = 2, running = 3, attention = 4, done = 5 }
 
+---The more urgent of two buckets, including an empty workspace.
+function M.urgent(a, b)
+  return (BUCKET_RANK[a] or math.huge) <= (BUCKET_RANK[b] or math.huge) and a or b
+end
+
 ---The agents a workspace (or a bare root) holds: |paseo.agents|.for_workspace
 ---for a workspace, |paseo.agents|.for_root for a directory.
 ---@param where string|table

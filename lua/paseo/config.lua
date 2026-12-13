@@ -219,6 +219,7 @@ local M = {}
 ---                       that agents and plugins make for themselves, which
 ---                       the app's sidebar hides unless "Show background" is
 ---                       on. Default false.
+---@field scope "project"|"all"  The current project or every project. Default "project".
 
 ---@class paseo.Config.UI.Buffer
 ---
@@ -445,6 +446,7 @@ local defaults = {
       -- its agents are doing. `enabled` is only where it STARTS: the toggle
       -- is remembered across restarts, and that wins once you have pressed it.
       rail = {
+        scope = "project",
         enabled = true,
         show_background = false,
         -- nvim-tree's `renderer.indent_markers`: `│ ├ └` down the left of a
@@ -901,6 +903,9 @@ function M.setup(opts)
   vim.validate("ui.float.zindex", config.ui.float.zindex, "number")
   config.ui.float.zindex = math.max(10, math.floor(config.ui.float.zindex))
   vim.validate("ui.float.rail", config.ui.float.rail, "table")
+  vim.validate("ui.float.rail.scope", config.ui.float.rail.scope, function(v)
+    return v == "project" or v == "all"
+  end, '"project" or "all"')
   vim.validate("ui.float.rail.width", config.ui.float.rail.width, "number")
   for _, group in ipairs {
     { "ui.float.rail.keys", config.ui.float.rail.keys },
