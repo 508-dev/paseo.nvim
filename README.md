@@ -117,7 +117,9 @@ session, `A` a new agent in the session under the cursor, `w` a session in a
 new worktree, `t` a terminal, `d` archives (an agent, or a whole workspace) or
 throws a draft away, `u` takes a workspace archive back for six seconds after,
 `gb` lists an agent's background work, and `.` lists everything you can do to
-the row. `g?` shows them all.
+the row. `S` switches between this project and every project; the default is
+`ui.float.rail.scope = "project"` (set it to `"all"` to start with every
+project). The last toggle is remembered. `g?` shows all the keys.
 
 For a long prompt, `<C-g>` moves the box into a real `.md` buffer in the
 same window, grown to the column's height. `:w` puts it in the box as you go,
@@ -233,6 +235,23 @@ require("paseo").setup {
 ```
 
 `:help paseo-configuration` has every option with its default.
+
+### Other machines
+
+Hosts the Paseo daemon already knows about (the ones `paseo host ls` lists)
+show up in Neovim with no extra config. The plugin asks the local daemon for
+them and connects to each one *through* it, so the address, password or
+pairing link never goes in your config. Register a machine once, on the
+daemon:
+
+```sh
+paseo host add '<pairing link from `paseo daemon pair` on the other machine>' --label desktop
+```
+
+With more than one host, the rail, `:Paseo workspaces` and the search list
+every host's work, and remote rows are marked with their host. Set
+`paseo.discover_hosts = false` to turn this off. To declare hosts yourself
+instead (or to add `paths` mappings), see `:help paseo-config.paseo.hosts`.
 
 ## Lua API
 

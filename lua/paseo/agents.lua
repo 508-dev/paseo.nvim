@@ -139,18 +139,32 @@ end
 ---Watch every configured host. Failures are reported per host and do not stop peers.
 function M.watch_all(callback)
   callback = callback or function() end
-  local left = hosts.count()
-  if left == 0 then
-    return callback(nil)
-  end
-  for _, host in ipairs(hosts.all()) do
-    M.watch(function()
-      left = left - 1
-      if left == 0 then
-        callback(nil)
-      end
-    end, host.id)
-  end
+  bridge.ensure_hosts(function()
+    local left = hosts.count()
+    if left == 0 then
+      return callback(nil)
+    end
+    for _, host in ipairs(hosts.all()) do
+      M.watch(function()
+        left = left - 1
+        if left == 0 then
+          callback(nil)
+        end
+      end, host.id)
+    end
+  end)
+end
+
+---Watch what a list SHOWS: every host when there are several, else the one.
+---@param callback? fun(err: string|nil)
+function M.watch_visible(callback)
+  callback = callback or function() end
+  bridge.ensure_hosts(function()
+    if hosts.multiple() then
+      return M.watch_all(callback)
+    end
+    M.watch(callback)
+  end)
 end
 
 ---Call `fn(agents, host_id)` when agents LEAVE the directory: archived or
@@ -362,6 +376,11 @@ end
 ---Most urgent first. A workspace answers with its most urgent agent: one
 ---waiting on a permission among three running says the permission.
 local BUCKET_RANK = { needs_input = 1, failed = 2, running = 3, attention = 4, done = 5 }
+
+---The more urgent of two buckets, including an empty workspace.
+function M.urgent(a, b)
+  return (BUCKET_RANK[a] or math.huge) <= (BUCKET_RANK[b] or math.huge) and a or b
+end
 
 ---The agents a workspace (or a bare root) holds: |paseo.agents|.for_workspace
 ---for a workspace, |paseo.agents|.for_root for a directory.

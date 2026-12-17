@@ -1053,11 +1053,256 @@ local function test_tree()
   end
 end
 
+local function test_all_projects()
+  local rail = require "paseo.ui.rail"
+  local ws = require "paseo.workspaces"
+  local hosts = require "paseo.hosts"
+  local bridge = require "paseo.bridge"
+  local tree = require "paseo.ui.tree"
+  local start = require "paseo.start"
+  local native = require "paseo.ui.native"
+  local saved = {
+    state = vim.env.XDG_STATE_HOME,
+    here = ws.here,
+    list = ws.list_visible,
+    get = hosts.get,
+    local_path = hosts.to_local,
+    multiple = hosts.multiple,
+    running = bridge.running,
+    forest = tree.forest,
+    chat = rail.host_chat,
+    listed = native.listed,
+    new = start.new,
+    bucket = rail.bucket,
+  }
+  vim.env.XDG_STATE_HOME = vim.fn.tempname()
+  rail.reset()
+  local root = vim.fn.tempname()
+  local other = root .. "-other"
+  local list = {
+    {
+      id = "b",
+      name = "remote",
+      project = "Zulu",
+      projectRoot = "/remote/other",
+      directory = "/remote/other/w",
+      hostId = "remote",
+    },
+    {
+      id = "a",
+      name = "local",
+      project = "Current",
+      projectRoot = root,
+      directory = root,
+      hostId = "local",
+    },
+    {
+      id = "c",
+      name = "mapped",
+      project = "Current",
+      projectRoot = "/remote/current",
+      directory = "/remote/current/w",
+      hostId = "remote",
+    },
+    {
+      id = "d",
+      name = "another",
+      project = "Alpha",
+      projectRoot = root .. "-alpha",
+      directory = root .. "-alpha",
+      hostId = "local",
+    },
+  }
+  local ok, err = pcall(function()
+    ws.here = function()
+      return root
+    end
+    ws.list_visible = function(cb)
+      cb(list)
+    end
+    hosts.get = function(id)
+      return { id = id, label = id, local_host = id == "local" }
+    end
+    hosts.to_local = function(_, path)
+      return ({ ["/remote/current"] = root, ["/remote/other"] = other })[path]
+    end
+    hosts.multiple = function()
+      return true
+    end
+    bridge.running = function()
+      return true
+    end
+    rail.host_chat = function()
+      return { root = root, workspace_id = "a", host_id = "local" }
+    end
+    native.listed = function()
+      return {}
+    end
+    tree.forest = function(w)
+      return w.id == "a"
+          and {
+            {
+              kind = "agent",
+              item = { id = "agent", title = "agent" },
+              ws = w,
+              kids = {},
+              depth = 0,
+            },
+          }
+        or {}
+    end
+    rail.bucket = function(w)
+      return w.id == "b" and "needs_input" or "done"
+    end
+    rail.load()
+    vim.wait(200, function()
+      return rail.build(60).rows[2] ~= nil
+    end)
+    local before = rail.build(60)
+    eq("scope: project mode keeps workspace rows at depth zero", before.rows[2].kind, "workspace")
+    eq("scope: default is project", rail.scope(), "project")
+    rail.toggle_scope()
+    vim.wait(200, function()
+      return rail.build(60).rows[2] ~= nil
+    end)
+    local b = rail.build(60)
+    eq("scope: project count", b.right[1][1][1], "3 ")
+    eq("scope: current project first", b.rows[2].project.name, "Current")
+    eq("scope: project row depth", b.rows[2].depth, 0)
+    eq("scope: merged hosts", #b.rows[2].project.items, 2)
+    eq(
+      "scope: workspace depth and path",
+      { b.rows[3].depth, b.rows[3].path },
+      { 1, { b.rows[2].key, "a" } }
+    )
+    eq("scope: session depth and parent", { b.rows[4].depth, b.rows[4].parent }, { 2, 3 })
+    eq(
+      "scope: alphabetical remainder",
+      { b.rows[6].project.name, b.rows[7].project.name },
+      { "Alpha", "Zulu" }
+    )
+    eq("scope: other projects folded", { b.rows[6].open, b.rows[7].open }, { false, false })
+    eq("scope: folded project reports urgency", b.lines[7][3], { "!", "PaseoTreeWaiting" })
+    rail.show(
+      { relative = "editor", row = 1, col = 1, width = 60, height = 15 },
+      { back = function() end, on_toggle = function() end }
+    )
+    api.nvim_set_current_win(rail.win())
+    api.nvim_win_set_cursor(rail.win(), { 7, 0 })
+    local context, kind
+    start.new = function(ctx, k)
+      context, kind = ctx, k
+    end
+    rail.start "session"
+    eq(
+      "scope: start uses project host and roots",
+      { context.root, context.local_root, context.host_id, context.workspace_id, kind },
+      { "/remote/other", other, "remote", nil, "session" }
+    )
+    local actions = vim.tbl_map(function(a)
+      return a.label
+    end, rail.actions())
+    truthy("scope: menu offers toggle", vim.tbl_contains(actions, "Show this project"))
+    truthy(
+      "scope: menu omits session-only actions",
+      not vim.tbl_contains(actions, "New agent in this session")
+    )
+    rail.into()
+    eq("scope: l unfolds a project", rail.build(60).rows[7].open, true)
+    rail.into()
+    eq("scope: l steps into the project", rail.current().id, "b")
+    rail.parent()
+    eq("scope: P returns to the project", api.nvim_win_get_cursor(rail.win())[1], 7)
+    rail.fold_all(false)
+    eq("scope: W folds projects", #rail.build(60).lines, 4)
+    rail.fold_all(true)
+    truthy("scope: E opens projects and workspaces", #rail.build(60).lines > 7)
+    api.nvim_feedkeys("S", "x", false)
+    eq("scope: S changes the view", rail.scope(), "project")
+    api.nvim_feedkeys("S", "x", false)
+    eq("scope: S changes it back", rail.scope(), "all")
+    rail.reset()
+    eq("scope: toggle survives reset", rail.scope(), "all")
+    rail.toggle_scope()
+    rail.reset()
+    eq("scope: toggle back survives reset", rail.scope(), "project")
+    rail.hide()
+  end)
+  rail.hide()
+  ws.here, ws.list_visible = saved.here, saved.list
+  hosts.get, hosts.to_local, hosts.multiple = saved.get, saved.local_path, saved.multiple
+  bridge.running, tree.forest, rail.host_chat = saved.running, saved.forest, saved.chat
+  native.listed, start.new, rail.bucket = saved.listed, saved.new, saved.bucket
+  vim.env.XDG_STATE_HOME = saved.state
+  rail.reset()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+---Two machines set up alike have the same paths, and the rail lists both
+---hosts' workspaces: a laptop's draft in ~/src/x was drawn under the
+---desktop's ~/src/x workspace, and `d` on it closed the laptop's Paseo tab.
+local function test_same_path_hosts()
+  local rail = require "paseo.ui.rail"
+  local native = require "paseo.ui.native"
+  local hosts = require "paseo.hosts"
+  local saved = { chat = native.chat, cwd = vim.fn.getcwd() }
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local here = hosts.local_id()
+  local remote = { id = "ws-remote", name = "main", directory = dir, hostId = "desk" }
+  local mine = { id = "ws-local", name = "main", directory = dir, hostId = here }
+  local ok, failure = pcall(function()
+    native.chat = function()
+      return { host_id = here, root = dir }
+    end
+    eq(
+      "rail: a local draft is not drawn under another host's workspace on its path",
+      rail.current_index { remote },
+      nil
+    )
+    eq(
+      "rail: it goes under this host's workspace on that path, listed second or not",
+      rail.current_index { remote, mine },
+      2
+    )
+    eq(
+      "rail: and under the other host's only when it is that host's draft",
+      rail.index_of({ remote, mine }, { dir = dir, host_id = "desk" }),
+      1
+    )
+    eq(
+      "rail: a workspace with no host recorded is this host's",
+      rail.current_index { { id = "ws-old", name = "main", directory = dir } },
+      1
+    )
+    -- The cwd is this machine's directory, whatever host the chat is on.
+    vim.cmd.cd(dir)
+    native.chat = function()
+      return { host_id = "desk", root = dir .. "-elsewhere" }
+    end
+    eq(
+      "rail: the cwd fallback never lands on another host's workspace",
+      rail.current_index { remote },
+      nil
+    )
+    eq("rail: but does on this host's", rail.current_index { remote, mine }, 2)
+  end)
+  native.chat = saved.chat
+  vim.cmd.cd(saved.cwd)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return {
   { "ui.rail.buckets", test_buckets },
   { "ui.rail.layout", test_layout },
   { "ui.rail.toggle", test_toggle },
   { "ui.rail.current", test_current },
+  { "ui.rail.same_path_hosts", test_same_path_hosts },
   { "ui.rail.sessions", test_sessions },
   { "ui.rail.tree", test_tree },
+  { "ui.rail.all_projects", test_all_projects },
 }

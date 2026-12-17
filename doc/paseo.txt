@@ -458,11 +458,24 @@ The keys follow nvim-tree's (`g?` lists them):
     u           undo the workspace archive `d` just made, within six
                 seconds (|paseo-archive-undo|)
     r           re-fetch
+    S           show every project / only this project
     .           everything you can do to this row, in a chooser (also a
                 right-click)
     g?          these keys
     q <Esc>     back to where you were (`<C-w>l` too: it is a split)
     <C-h>       nothing: the rail is leftmost, so `<C-w>h` stays put
+
+                                                            *paseo-rail-scope*
+Every project ~
+`S` switches the rail between this project and every project on the connected
+hosts. In the every-project view, projects are folders: their workspaces and
+sessions sit underneath, and `a` or `w` on a project starts there. Projects
+sharing a mapped local root are shown together. The current project and the
+one holding the session on screen start open; the others start folded.
+
+`ui.float.rail.scope` chooses the initial view (`"project"`, the default, or
+`"all"`). Once you toggle it, the last choice is remembered across restarts.
+Like the other rail keys, `S` can be remapped in `keys.rail`.
 
                                                           *paseo-archive-undo*
 Taking an archive back ~
@@ -872,7 +885,7 @@ is optional. >lua
         },
         pr = { enabled = true, ttl = 60 },
         float = { zindex = 30,
-                  rail = { enabled = true, show_background = false,
+                  rail = { enabled = true, scope = "project", show_background = false,
                            indent_markers = false } },
       },
       voice = { enabled = true, key = "<C-t>", recorder = nil, rate = 16000 },
@@ -924,6 +937,38 @@ paseo.hosts         Several daemons, by alias: >lua
 <                   `paseo.default_host` names the one directory-based
                     actions use. Absent: one local host, from the keys
                     above.
+
+                    A connection is `local`, `direct` (`address`, and
+                    `password` if it has one), `relay` (`offer`: a pairing
+                    link, or a function returning one) or `routed`:
+                    `server_id`, reached THROUGH another host's daemon
+                    (`via`, an alias; default the local one). See
+                    |paseo-config.paseo.discover_hosts| for routed hosts
+                    you do not have to write down.
+                                           *paseo-config.paseo.discover_hosts*
+                                                                              
+paseo.discover_hosts
+                    Every host the LOCAL daemon manages -- what
+                    `paseo host ls` lists, and the app's host list -- joins
+                    the configured ones, reached through that daemon: no
+                    address, password or pairing link in your config. Add
+                    one once, on the daemon: >sh
+                      paseo host add '<pairing link>' --label desktop
+<                   and every client of that daemon has it. Hosts come and
+                    go live as the daemon's list changes. With more than one
+                    host the rail, |:Paseo-workspaces| and the search list
+                    every host's work, a remote row marked with its host.
+                    Default `true`. `false` turns it off; a table sets the
+                    `paths` every discovered host maps with: >lua
+                      discover_hosts = {
+                        paths = { { local_root = "~/src",
+                                    remote_root = "/home/me/src" } },
+                      },
+<                   A host in |paseo-config.paseo.hosts| with a `routed`
+                    connection to the same `server_id` (or one whose relay
+                    offer, or first connection, says it is that daemon)
+                    replaces the discovered one -- for its own `paths`,
+                    label or provider. `:checkhealth paseo` lists them.
 
 ------------------------------------------------------------------------------
 Surfaces ~
@@ -1001,6 +1046,7 @@ ui.pr               Pull-request status from `gh`: `enabled`, and `ttl`
                                                                               
 ui.float            An older name, kept for these: `rail.enabled` (shown the
                     first time; your last toggle wins after that),
+                    `rail.scope` (`"project"` or `"all"`; |paseo-rail-scope|),
                     `rail.show_background` (also show the workspaces and
                     the background agents that agents and plugins make for
                     themselves, which are otherwise left out of the rail,
